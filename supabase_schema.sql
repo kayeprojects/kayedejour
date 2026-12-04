@@ -24,7 +24,7 @@ alter table folders enable row level security;
 -- notes table already has RLS enabled
 
 -- Profiles policies
-create policy "Public profiles are viewable by everyone." on profiles for select using ( true );
+create policy "Users can view their own profile." on profiles for select using ( auth.uid() = id );
 create policy "Users can insert their own profile." on profiles for insert with check ( auth.uid() = id );
 create policy "Users can update own profile." on profiles for update using ( auth.uid() = id );
 
@@ -59,7 +59,7 @@ begin
   
   return new;
 end;
-$$ language plpgsql security definer;
+$$ language plpgsql security definer set search_path = '';
 
 -- Trigger for new user signup
 create trigger on_auth_user_created

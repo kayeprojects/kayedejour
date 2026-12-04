@@ -20,7 +20,7 @@ interface NoteCardProps {
 // Helper function to extract readable text from HTML content
 function getPreviewText(htmlContent: string): string {
   // Replace block elements with newlines for proper spacing
-  let text = htmlContent
+  const text = htmlContent
     // Replace closing paragraph/div/heading tags with newline + space
     .replace(/<\/(p|div|h[1-6]|li|blockquote)>/gi, '\n')
     // Replace <br> with newline

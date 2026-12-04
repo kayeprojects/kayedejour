@@ -114,8 +114,17 @@ function App() {
         .eq("user_id", session.user.id);
 
       if (notesData) {
+        interface ServerNoteRow {
+          id: string | number;
+          title?: string | null;
+          content?: string | null;
+          folder?: string | null;
+          user_id: string;
+          images?: { thumb: string; medium: string; large: string }[] | null;
+          created_at: string;
+        }
         await db.notes.bulkPut(
-          notesData.map((n: any) => ({
+          (notesData as ServerNoteRow[]).map((n) => ({
             id: n.id.toString(), // Ensure string ID
             title: n.title || "Untitled",
             content: n.content || "",
@@ -137,8 +146,14 @@ function App() {
         .eq("user_id", session.user.id);
 
       if (foldersData) {
+        interface ServerFolderRow {
+          id: string | number;
+          name: string;
+          user_id: string;
+          created_at: string;
+        }
         await db.folders.bulkPut(
-          foldersData.map((f: any) => ({
+          (foldersData as ServerFolderRow[]).map((f) => ({
             id: f.id.toString(),
             name: f.name,
             user_id: f.user_id,
