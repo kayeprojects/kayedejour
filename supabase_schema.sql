@@ -24,14 +24,14 @@ alter table folders enable row level security;
 -- notes table already has RLS enabled
 
 -- Profiles policies
-create policy "Public profiles are viewable by everyone." on profiles for select using ( true );
+create policy "Users can view their own profile." on profiles for select using ( auth.uid() = id );
 create policy "Users can insert their own profile." on profiles for insert with check ( auth.uid() = id );
-create policy "Users can update own profile." on profiles for update using ( auth.uid() = id );
+create policy "Users can update own profile." on profiles for update using ( auth.uid() = id ) with check ( auth.uid() = id );
 
 -- Folders policies
 create policy "Users can view their own folders." on folders for select using ( auth.uid() = user_id );
 create policy "Users can insert their own folders." on folders for insert with check ( auth.uid() = user_id );
-create policy "Users can update their own folders." on folders for update using ( auth.uid() = user_id );
+create policy "Users can update their own folders." on folders for update using ( auth.uid() = user_id ) with check ( auth.uid() = user_id );
 create policy "Users can delete their own folders." on folders for delete using ( auth.uid() = user_id );
 
 -- Notes policies (Update existing ones to be user-specific)
@@ -42,7 +42,7 @@ drop policy "Enable delete access for all users" on notes;
 
 create policy "Users can view their own notes." on notes for select using ( auth.uid() = user_id );
 create policy "Users can insert their own notes." on notes for insert with check ( auth.uid() = user_id );
-create policy "Users can update their own notes." on notes for update using ( auth.uid() = user_id );
+create policy "Users can update their own notes." on notes for update using ( auth.uid() = user_id ) with check ( auth.uid() = user_id );
 create policy "Users can delete their own notes." on notes for delete using ( auth.uid() = user_id );
 
 -- Function to handle new user signup
@@ -59,9 +59,30 @@ begin
   
   return new;
 end;
-$$ language plpgsql security definer;
+$$ language plpgsql security definer set search_path = '';
 
 -- Trigger for new user signup
 create trigger on_auth_user_created
   after insert on auth.users
   for each row execute procedure public.handle_new_user();
+
+-- Storage bucket and owner-scoped RLS policies for journal images
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('uploads', 'uploads', true, 10485760, array['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
+on conflict (id) do update
+  set public = excluded.public,
+      file_size_limit = excluded.file_size_limit,
+      allowed_mime_types = excluded.allowed_mime_types;
+
+create policy "Users can upload own journal images" on storage.objects for insert to authenticated
+  with check ( bucket_id = 'uploads' and (storage.foldername(name))[1] = auth.uid()::text );
+
+create policy "Journal images are readable" on storage.objects for select to public
+  using ( bucket_id = 'uploads' );
+
+create policy "Users can update own journal images" on storage.objects for update to authenticated
+  using ( bucket_id = 'uploads' and (storage.foldername(name))[1] = auth.uid()::text )
+  with check ( bucket_id = 'uploads' and (storage.foldername(name))[1] = auth.uid()::text );
+
+create policy "Users can delete own journal images" on storage.objects for delete to authenticated
+  using ( bucket_id = 'uploads' and (storage.foldername(name))[1] = auth.uid()::text );

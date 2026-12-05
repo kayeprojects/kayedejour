@@ -1,22 +1,23 @@
-import { useState, useEffect, lazy, Suspense } from "react";
+import { useState, useEffect, useCallback, lazy, Suspense } from "react";
 import { supabase } from "./lib/supabase";
 import { Sidebar } from "./components/Sidebar";
 import { NoteGrid } from "./components/NoteGrid";
-// import { Editor } from "./components/Editor"; // Lazy loaded below
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import { ConfirmDialog, type ConfirmRequest } from "./components/ConfirmDialog";
+import { ToastViewport } from "./components/Toast";
 import type { Session } from "@supabase/supabase-js";
 import { Moon, Sun, RefreshCw, Search, Check, Menu, X } from "lucide-react";
 import { AnimatePresence, motion } from "framer-motion";
-// import Lenis from "lenis"; // Disabled - caused scroll glitches with sticky header
 import { db } from "./lib/db";
 import { useLiveQuery } from "dexie-react-hooks";
 import { v4 as uuidv4 } from "uuid";
-import { syncNotes, syncFolders } from "./lib/sync";
+import { syncNotes, syncFolders, adoptGuestDataForUser } from "./lib/sync";
 import { cn } from "./lib/utils";
+import { parseLocalDate, toLocalDateKey } from "./lib/date";
+import { useToasts } from "./lib/useToasts";
 import type { Note } from "./lib/types";
-import { ErrorBoundary } from "./components/ErrorBoundary";
 
 const Editor = lazy(() => import("./components/Editor").then(module => ({ default: module.Editor })));
-
 
 function App() {
   const [session, setSession] = useState<Session | null>(null);
@@ -30,34 +31,37 @@ function App() {
   const [pendingChangesCount, setPendingChangesCount] = useState(0);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isMobileSearchOpen, setIsMobileSearchOpen] = useState(false);
-  // Load dark mode from localStorage, default to true
+  const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null);
+  const { toasts, notify, dismiss } = useToasts();
   const [isDarkMode, setIsDarkMode] = useState(() => {
     const saved = localStorage.getItem('darkMode');
     return saved !== null ? saved === 'true' : true;
   });
 
-  // Live Queries from Dexie
+  const userId = session?.user?.id;
+  const activeUserId = userId || "guest";
+
+  // Only this owner's rows are ever shown (guest rows when signed out).
   const notes = useLiveQuery(async () => {
-    const dbNotes = await db.notes
-      .where("is_deleted")
-      .equals(0)
-      .reverse()
-      .sortBy("updated_at");
-      
-    return dbNotes.map((n) => ({
-      id: n.id,
-      title: n.title,
-      content: n.content,
-      date: n.created_at,
-      folder: n.folder,
-      user_id: n.user_id,
-      images: n.images,
-    }));
-  }, []) || [];
+    const rows = await db.notes.where("user_id").equals(activeUserId).toArray();
+    return rows
+      .filter((n) => n.is_deleted === 0)
+      .sort((a, b) => (b.updated_at || b.created_at).localeCompare(a.updated_at || a.created_at))
+      .map((n): Note => ({
+        id: n.id,
+        title: n.title,
+        content: n.content,
+        date: n.created_at,
+        folder: n.folder,
+        user_id: n.user_id,
+        images: n.images,
+      }));
+  }, [activeUserId]) || [];
 
   const folders = useLiveQuery(async () => {
-    return await db.folders.where("is_deleted").equals(0).toArray();
-  }, []) || [];
+    const rows = await db.folders.where("user_id").equals(activeUserId).toArray();
+    return rows.filter((f) => f.is_deleted === 0);
+  }, [activeUserId]) || [];
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }: { data: { session: Session | null } }) => {
@@ -73,168 +77,101 @@ function App() {
     return () => subscription.unsubscribe();
   }, []);
 
+  // On sign-in: adopt guest notes, drop other accounts' rows, then pull/push.
   useEffect(() => {
-    if (session?.user) {
-      // User is logged in
-      checkAndMigrateData();
-    } else {
-      // Guest mode: stop loading immediately
+    if (!userId) {
       setIsLoading(false);
+      return;
     }
-  }, [session]);
-
-  async function checkAndMigrateData() {
-    if (!session?.user) return;
-    
-    // Check if local data belongs to current user
-    const existingNotes = await db.notes.limit(1).toArray();
-    const existingNote = existingNotes[0];
-    
-    // If there's existing data from a DIFFERENT user, clear local DB first
-    if (existingNote && existingNote.user_id && existingNote.user_id !== session.user.id) {
-      console.log("Different user detected, clearing local database...");
-      await db.notes.clear();
-      await db.folders.clear();
-    }
-    
-    const count = await db.notes.count();
-    
-    // If local DB is empty, try to migrate from Supabase (first login on this device)
-    if (count === 0) {
+    let cancelled = false;
+    (async () => {
       setIsLoading(true);
-      console.log("Migrating data from Supabase...");
-      
-      // Fetch Notes
-      const { data: notesData } = await supabase
-        .from("notes")
-        .select("*")
-        .eq("user_id", session.user.id);
-
-      if (notesData) {
-        await db.notes.bulkPut(
-          notesData.map((n: any) => ({
-            id: n.id.toString(), // Ensure string ID
-            title: n.title || "Untitled",
-            content: n.content || "",
-            folder: n.folder || "All Notes",
-            user_id: n.user_id,
-            images: n.images || [],
-            created_at: n.created_at,
-            updated_at: n.created_at, // Use created_at if updated_at is missing
-            is_dirty: 0,
-            is_deleted: 0,
-          }))
-        );
+      try {
+        await adoptGuestDataForUser(userId);
+        await Promise.all([syncNotes(userId), syncFolders(userId)]);
+        if (!cancelled) setLastSyncTime(new Date());
+      } catch (error) {
+        console.error("Initial sync failed:", error);
+        if (!cancelled) notify("Couldn't sync with the cloud. Your notes are safe on this device.", "error");
+      } finally {
+        if (!cancelled) setIsLoading(false);
       }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [userId, notify]);
 
-      // Fetch Folders
-      const { data: foldersData } = await supabase
-        .from("folders")
-        .select("*")
-        .eq("user_id", session.user.id);
-
-      if (foldersData) {
-        await db.folders.bulkPut(
-          foldersData.map((f: any) => ({
-            id: f.id.toString(),
-            name: f.name,
-            user_id: f.user_id,
-            created_at: f.created_at,
-            is_dirty: 0,
-            is_deleted: 0,
-          }))
-        );
-      }
-      setIsLoading(false);
-    } else {
-      // Local DB has data for current user. 
-      // We should trigger a sync to pull user's cloud notes and merge them.
-      console.log("Local data exists for current user, syncing with cloud...");
-      handleSync();
-      setIsLoading(false);
-    }
-  }
-
-  // Dark Mode Effect - save to localStorage
   useEffect(() => {
-    if (isDarkMode) {
-      document.documentElement.classList.add("dark");
-    } else {
-      document.documentElement.classList.remove("dark");
-    }
+    document.documentElement.classList.toggle("dark", isDarkMode);
     localStorage.setItem('darkMode', String(isDarkMode));
   }, [isDarkMode]);
 
-  // Track pending changes (dirty notes count)
   useEffect(() => {
     const countDirty = async () => {
-      const count = await db.notes.where('is_dirty').equals(1).count();
+      const count = await db.notes.where('is_dirty').equals(1).filter((n) => n.user_id === activeUserId).count();
       setPendingChangesCount(count);
     };
     countDirty();
-    // Re-check periodically
     const interval = setInterval(countDirty, 5000);
     return () => clearInterval(interval);
+  }, [activeUserId]);
+
+  const handleSync = useCallback(async () => {
+    if (!userId) {
+      notify("Sign in with Google to sync your notes across devices.", "info");
+      return;
+    }
+    setIsSyncing(true);
+    try {
+      await Promise.all([syncNotes(userId), syncFolders(userId)]);
+      setLastSyncTime(new Date());
+      setPendingChangesCount(0);
+      notify("Synced.", "success");
+    } catch (error) {
+      console.error("Sync error:", error);
+      notify("Sync failed. Check your connection and try again.", "error");
+    } finally {
+      setIsSyncing(false);
+    }
+  }, [userId, notify]);
+
+  const handleNewNote = useCallback(() => {
+    setEditingNote(null);
+    setIsEditorOpen(true);
   }, []);
 
-  // Keyboard shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Ctrl+N - New note
-      if (e.ctrlKey && e.key === 'n') {
-        e.preventDefault();
-        handleNewNote();
-      }
-      // Escape - Close editor
-      if (e.key === 'Escape' && isEditorOpen) {
-        setIsEditorOpen(false);
-      }
-      // Ctrl+Shift+S - Sync
-      if (e.ctrlKey && e.shiftKey && e.key === 'S') {
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.shiftKey && e.key.toLowerCase() === 's') {
         e.preventDefault();
         handleSync();
+      } else if (mod && !e.shiftKey && e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        handleNewNote();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isEditorOpen]);
+  }, [handleSync, handleNewNote]);
 
-  const handleSync = async () => {
-    if (!session?.user) return;
-    setIsSyncing(true);
-    try {
-      await Promise.all([
-        syncNotes(session.user.id),
-        syncFolders(session.user.id)
-      ]);
-      setLastSyncTime(new Date());
-      setPendingChangesCount(0);
-    } catch (error) {
-      console.error("Sync error:", error);
-      alert("Sync failed");
-    } finally {
-      setIsSyncing(false);
+  const handleLogin = async () => {
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: "google",
+      options: { redirectTo: window.location.origin },
+    });
+    if (error) {
+      console.error("Sign in error:", error);
+      notify(`Could not start sign in: ${error.message}`, "error");
     }
   };
 
-  const handleLogin = async () => {
-    await supabase.auth.signInWithOAuth({
-      provider: "google",
-    });
-  };
-
   const handleLogout = async () => {
-    // Clear local database to prevent notes from previous user being visible
     await db.notes.clear();
     await db.folders.clear();
-    
     await supabase.auth.signOut();
     window.location.reload();
-  };
-
-  const handleNewNote = () => {
-    setEditingNote(null);
-    setIsEditorOpen(true);
   };
 
   const handleEditNote = (note: Note) => {
@@ -243,162 +180,120 @@ function App() {
   };
 
   const handleSaveNote = async (noteData: Note) => {
-    // if (!session?.user) return; // Allow guest save
-
     try {
       const now = new Date().toISOString();
-      // Use the date selected by user (noteData.date) or fallback to now
-      // Ensure we keep the time component if possible, or just default to T00:00:00 if it's just a date string
-      // Actually, noteData.date will be an ISO string from the Editor
-      const finalDate = noteData.date ? new Date(noteData.date).toISOString() : now;
-      
-      // Determine folder: 
-      // - For new notes: use activeFolder (or "Unsorted" if viewing All Notes)
-      // - For existing notes: preserve the original folder
-      let folder: string;
-      if (noteData.id && noteData.id !== '') {
-        // Editing existing note - preserve original folder
-        folder = noteData.folder || "Unsorted";
-      } else {
-        // New note - use current active folder
-        folder = activeFolder === "All Notes" ? "Unsorted" : activeFolder;
-      }
+      const existing = noteData.id ? await db.notes.get(noteData.id) : undefined;
+
+      // Keep the stored timestamp when the user did not change the day.
+      const keepDate = existing && noteData.date === toLocalDateKey(existing.created_at);
+      const createdAt = keepDate
+        ? existing.created_at
+        : noteData.date ? parseLocalDate(noteData.date).toISOString() : now;
+
+      const folder = existing
+        ? noteData.folder || "Unsorted"
+        : activeFolder === "All Notes" ? "Unsorted" : activeFolder;
 
       const noteToSave = {
         title: noteData.title,
         content: noteData.content,
         folder,
-        user_id: session?.user?.id || "guest",
+        user_id: activeUserId,
         images: noteData.images || [],
-        updated_at: now, // Always update updated_at to now for sync
+        updated_at: now,
         is_dirty: 1,
-        is_deleted: 0
+        is_deleted: 0,
       };
 
-      if (noteData.id && noteData.id !== '') {
-        // Update existing
-        // If user changed the date, we should update created_at? 
-        // Yes, user wants to "backdate" the journal. So we update created_at.
-        await db.notes.update(noteData.id, { ...noteToSave, created_at: finalDate });
+      if (existing) {
+        await db.notes.update(existing.id, { ...noteToSave, created_at: createdAt });
       } else {
-        // Create new
-        const newId = uuidv4();
-        await db.notes.add({
-          ...noteToSave,
-          id: newId,
-          created_at: finalDate,
-        });
+        await db.notes.add({ ...noteToSave, id: uuidv4(), created_at: createdAt });
       }
 
       setIsEditorOpen(false);
+      notify("Entry saved.", "success");
     } catch (error) {
       console.error("Error saving note:", error);
-      alert("Failed to save note");
+      notify("Couldn't save this entry. Try again.", "error");
     }
   };
 
-  const handleDeleteNote = async (id: string) => {
-    if (!confirm("Are you sure you want to delete this note?")) return;
-
-    try {
-      await db.notes.update(id, { is_deleted: 1, is_dirty: 1 });
-      setIsEditorOpen(false);
-    } catch (error) {
-      console.error("Error deleting note:", error);
-      alert("Failed to delete note");
-    }
+  const handleDeleteNote = (id: string) => {
+    setConfirmRequest({
+      title: "Delete this entry?",
+      message: "It will be removed from this device and from the cloud on your next sync.",
+      confirmLabel: "Delete entry",
+      onConfirm: async () => {
+        try {
+          await db.notes.update(id, { is_deleted: 1, is_dirty: 1 });
+          setIsEditorOpen(false);
+          notify("Entry deleted.", "success");
+        } catch (error) {
+          console.error("Error deleting note:", error);
+          notify("Couldn't delete this entry.", "error");
+        }
+      },
+    });
   };
 
   const handleCreateFolder = async (name: string) => {
-    // if (!session?.user) return; // Allow guest folder creation
     try {
-      const newId = uuidv4();
       await db.folders.add({
-        id: newId,
+        id: uuidv4(),
         name,
-        user_id: session?.user?.id || "guest",
+        user_id: activeUserId,
         created_at: new Date().toISOString(),
         is_dirty: 1,
-        is_deleted: 0
+        is_deleted: 0,
       });
     } catch (error) {
       console.error("Error creating folder:", error);
-      alert("Failed to create folder");
+      notify("Couldn't create the collection.", "error");
     }
   };
 
-  const handleDeleteFolder = async (id: string) => {
-    if (!confirm("Are you sure you want to delete this folder?")) return;
-    try {
-      await db.folders.update(id, { is_deleted: 1, is_dirty: 1 });
-      if (activeFolder !== "All Notes") setActiveFolder("All Notes");
-    } catch (error) {
-      console.error("Error deleting folder:", error);
-      alert("Failed to delete folder");
-    }
+  const handleDeleteFolder = (id: string) => {
+    const folder = folders.find((f) => f.id === id);
+    if (!folder) return;
+    setConfirmRequest({
+      title: `Delete "${folder.name}"?`,
+      message: "Entries in this collection are kept and moved to Unsorted.",
+      confirmLabel: "Delete collection",
+      onConfirm: async () => {
+        try {
+          const now = new Date().toISOString();
+          await db.transaction("rw", db.notes, db.folders, async () => {
+            const affected = await db.notes
+              .where("user_id").equals(activeUserId)
+              .filter((n) => n.folder === folder.name && n.is_deleted === 0)
+              .toArray();
+            await db.notes.bulkPut(affected.map((n) => ({ ...n, folder: "Unsorted", updated_at: now, is_dirty: 1 })));
+            await db.folders.update(id, { is_deleted: 1, is_dirty: 1 });
+          });
+          if (activeFolder === folder.name) setActiveFolder("All Notes");
+        } catch (error) {
+          console.error("Error deleting folder:", error);
+          notify("Couldn't delete the collection.", "error");
+        }
+      },
+    });
   };
 
-  // Filter notes by folder and search query
+  const query = searchQuery.trim().toLowerCase();
   const filteredNotes = notes.filter((n) => {
-    // Folder filter
     const matchesFolder = activeFolder === "All Notes" || n.folder === activeFolder;
-    
-    // Search filter (case-insensitive)
-    const matchesSearch = searchQuery.trim() === "" || 
-      n.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      n.content.toLowerCase().includes(searchQuery.toLowerCase());
-    
+    const matchesSearch = query === "" ||
+      n.title.toLowerCase().includes(query) ||
+      n.content.toLowerCase().includes(query);
     return matchesFolder && matchesSearch;
   });
 
-  // Lenis Smooth Scroll - DISABLED due to conflicts with sticky header
-  // Native browser scroll is smoother in modern browsers anyway
-  // useEffect(() => {
-  //   const lenis = new Lenis();
-
-  //   function raf(time: number) {
-  //     lenis.raf(time);
-  //     requestAnimationFrame(raf);
-  //   }
-
-  //   requestAnimationFrame(raf);
-
-  //   return () => {
-  //     lenis.destroy();
-  //   };
-  // }, []);
-
-  // if (!session) {
-  //   return (
-  //     <div className="flex h-screen w-full items-center justify-center bg-gray-50 dark:bg-gray-950">
-  //       <motion.div
-  //         initial={{ opacity: 0, y: 20 }}
-  //         animate={{ opacity: 1, y: 0 }}
-  //         transition={{ duration: 0.5 }}
-  //         className="text-center space-y-6 p-8 bg-white dark:bg-gray-900 rounded-2xl shadow-xl border border-gray-200 dark:border-gray-800 max-w-md w-full"
-  //       >
-  //         <h1 className="text-4xl font-serif font-bold text-gray-900 dark:text-white mb-2">
-  //           kayedejour'
-  //         </h1>
-  //         <p className="text-gray-500 dark:text-gray-400">
-  //           Sign in to access your digital sanctuary.
-  //         </p>
-  //         <button
-  //           onClick={handleLogin}
-  //           className="w-full flex items-center justify-center gap-3 bg-gray-900 hover:bg-gray-800 dark:bg-white dark:hover:bg-gray-200 text-white dark:text-gray-900 py-3 px-6 rounded-lg transition-all duration-200 font-medium"
-  //         >
-  //           <LogIn className="w-5 h-5" />
-  //           Continue with Google
-  //         </button>
-  //       </motion.div>
-  //     </div>
-  //   );
-  // }
+  const iconButton =
+    "p-2.5 rounded-xl text-ink-soft transition-colors hover:bg-line/60 hover:text-ink active:scale-95 focus-visible:outline-2 focus-visible:outline-accent";
 
   return (
-    <div
-      className={`flex min-h-screen w-full bg-white text-gray-900 dark:bg-gray-950 dark:text-gray-100 transition-colors duration-300`}
-    >
+    <div className="flex min-h-screen w-full bg-paper text-ink transition-colors duration-300">
       <Sidebar
         activeFolder={activeFolder}
         setActiveFolder={setActiveFolder}
@@ -412,105 +307,89 @@ function App() {
         onMobileClose={() => setIsSidebarOpen(false)}
       />
 
-      {/* Main Content */}
-      <main className="flex-1 flex flex-col relative bg-gray-50 dark:bg-black/50 overflow-hidden">
-        {/* Background Image Overlay */}
-        <div className="absolute inset-0 z-0 opacity-30 dark:opacity-20 pointer-events-none bg-[url('https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?q=80&w=2564&auto=format&fit=crop')] bg-cover bg-center" />
-
-        {/* Header */}
-        <header className="border-b border-gray-200 dark:border-gray-800 bg-white/95 dark:bg-gray-900/95 backdrop-blur-md z-20 shrink-0">
-          {/* Main header row */}
-          <div className="h-14 sm:h-16 flex items-center px-3 sm:px-4 lg:px-8 gap-2 sm:gap-3">
-            {/* Mobile hamburger menu */}
+      <main className="flex-1 min-w-0 flex flex-col relative">
+        <header className="border-b border-line bg-paper/90 backdrop-blur-md z-10 sticky top-0">
+          <div className="h-16 flex items-center px-3 sm:px-4 lg:px-8 gap-2 sm:gap-3">
             <button
               onClick={() => setIsSidebarOpen(true)}
-              className="p-2.5 rounded-xl hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-600 dark:text-gray-300 lg:hidden active:scale-95 transition-all"
+              className={cn(iconButton, "lg:hidden")}
               aria-label="Open menu"
             >
               <Menu className="w-5 h-5" />
             </button>
-            
+
             <motion.h2
               key={activeFolder}
-              initial={{ opacity: 0, y: -10 }}
+              initial={{ opacity: 0, y: -6 }}
               animate={{ opacity: 1, y: 0 }}
-              className="text-lg sm:text-xl font-serif font-semibold tracking-tight text-gray-900 dark:text-white truncate flex-1 min-w-0"
+              transition={{ duration: 0.2, ease: [0.23, 1, 0.32, 1] }}
+              className="text-xl sm:text-2xl font-serif font-medium tracking-tight truncate flex-1 min-w-0"
             >
               {activeFolder}
             </motion.h2>
-            
-            {/* Desktop Search Bar */}
+
             <div className="flex-1 max-w-md mx-4 hidden lg:block">
               <div className="relative">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+                <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-ink-soft" aria-hidden="true" />
                 <input
-                  type="text"
+                  id="search-entries"
+                  name="search"
+                  type="search"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search notes..."
-                  className="w-full pl-10 pr-4 py-2.5 text-sm bg-gray-100 dark:bg-gray-800 border-0 rounded-xl focus:outline-none focus:ring-2 focus:ring-gray-300 dark:focus:ring-gray-600 text-gray-900 dark:text-white placeholder:text-gray-400"
+                  placeholder="Search entries"
+                  aria-label="Search entries"
+                  className="w-full pl-10 pr-4 py-2.5 text-sm bg-sidebar border border-line rounded-full focus:outline-none focus:border-accent text-ink placeholder:text-ink-soft"
                 />
               </div>
             </div>
-            
-            {/* Mobile search toggle */}
+
             <button
               onClick={() => setIsMobileSearchOpen(!isMobileSearchOpen)}
-              className={cn(
-                "p-2.5 rounded-xl transition-all active:scale-95 lg:hidden",
-                isMobileSearchOpen 
-                  ? "bg-gray-900 dark:bg-white text-white dark:text-gray-900" 
-                  : "hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-600 dark:text-gray-300"
-              )}
+              className={cn(iconButton, "lg:hidden", isMobileSearchOpen && "bg-ink text-paper hover:bg-ink hover:text-paper")}
               aria-label="Search"
+              aria-expanded={isMobileSearchOpen}
             >
               <Search className="w-5 h-5" />
             </button>
 
             <div className="flex items-center gap-1 sm:gap-2">
-              {/* Sync Status - hidden on mobile */}
-              <div className="hidden lg:flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
+              <div className="hidden lg:flex items-center gap-2 text-xs text-ink-soft tabular-nums">
                 {pendingChangesCount > 0 && (
-                  <span className="bg-yellow-100 dark:bg-yellow-900/30 text-yellow-700 dark:text-yellow-400 px-2 py-0.5 rounded-full">
-                    {pendingChangesCount} pending
+                  <span className="border border-line px-2 py-0.5 rounded-full">
+                    {pendingChangesCount} unsynced
                   </span>
                 )}
                 {lastSyncTime && (
                   <span className="flex items-center gap-1">
-                    <Check className="w-3 h-3 text-green-500" />
+                    <Check className="w-3 h-3 text-accent" aria-hidden="true" />
                     {lastSyncTime.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                   </span>
                 )}
               </div>
-              
+
               <button
                 onClick={handleSync}
                 disabled={isSyncing}
-                className={cn(
-                  "p-2.5 rounded-xl text-gray-600 dark:text-gray-300 transition-all hover:bg-gray-100 dark:hover:bg-gray-800 active:scale-95",
-                  isSyncing && 'animate-spin'
-                )}
-                title="Sync Now (Ctrl+Shift+S)"
+                className={cn(iconButton, isSyncing && 'animate-spin')}
+                title="Sync now (Ctrl+Shift+S)"
+                aria-label="Sync now"
               >
                 <RefreshCw className="w-5 h-5" />
               </button>
               <button
                 onClick={() => setIsDarkMode(!isDarkMode)}
-                className="p-2.5 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-xl text-gray-600 dark:text-gray-300 transition-all active:scale-95"
+                className={iconButton}
+                aria-label={isDarkMode ? "Switch to light mode" : "Switch to dark mode"}
               >
-                {isDarkMode ? (
-                  <Sun className="w-5 h-5" />
-                ) : (
-                  <Moon className="w-5 h-5" />
-                )}
+                {isDarkMode ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
               </button>
-              <div className="text-xs sm:text-sm text-gray-500 dark:text-gray-400 hidden sm:block px-2">
-                {filteredNotes.length} entries
+              <div className="text-sm text-ink-soft hidden sm:block px-2 tabular-nums">
+                {filteredNotes.length} {filteredNotes.length === 1 ? "entry" : "entries"}
               </div>
             </div>
           </div>
-          
-          {/* Mobile Search Bar - Expandable */}
+
           <AnimatePresence>
             {isMobileSearchOpen && (
               <motion.div
@@ -522,21 +401,25 @@ function App() {
               >
                 <div className="px-3 pb-3">
                   <div className="relative">
-                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+                    <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-ink-soft" aria-hidden="true" />
                     <input
-                      type="text"
+                      id="mobile-search-entries"
+                      name="mobileSearch"
+                      type="search"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Search notes..."
+                      placeholder="Search entries"
+                      aria-label="Search entries"
                       autoFocus
-                      className="w-full pl-10 pr-4 py-3 text-base bg-gray-100 dark:bg-gray-800 border-0 rounded-xl focus:outline-none focus:ring-2 focus:ring-gray-400 dark:focus:ring-gray-500 text-gray-900 dark:text-white placeholder:text-gray-400"
+                      className="w-full pl-10 pr-10 py-3 text-base bg-sidebar border border-line rounded-full focus:outline-none focus:border-accent text-ink placeholder:text-ink-soft"
                     />
                     {searchQuery && (
                       <button
                         onClick={() => setSearchQuery('')}
-                        className="absolute right-3 top-1/2 -translate-y-1/2 p-1 rounded-full hover:bg-gray-200 dark:hover:bg-gray-700"
+                        className="absolute right-3 top-1/2 -translate-y-1/2 p-1 rounded-full hover:bg-line"
+                        aria-label="Clear search"
                       >
-                        <X className="w-4 h-4 text-gray-400" />
+                        <X className="w-4 h-4 text-ink-soft" />
                       </button>
                     )}
                   </div>
@@ -546,17 +429,19 @@ function App() {
           </AnimatePresence>
         </header>
 
-        {/* Grid */}
-        <div className="flex-1 overflow-y-auto p-3 sm:p-4 lg:p-8 z-10" id="scroll-container">
+        <div className="flex-1 p-3 sm:p-4 lg:p-8" id="scroll-container">
           {isLoading ? (
-            <div className="flex items-center justify-center h-64 text-gray-400">
-              Loading Journal...
+            <div className="flex items-center justify-center h-64 text-ink-soft" role="status">
+              Opening your journal…
             </div>
           ) : (
             <NoteGrid
               notes={filteredNotes}
               onNoteClick={handleEditNote}
               onNewNote={handleNewNote}
+              searchQuery={searchQuery}
+              onClearSearch={() => setSearchQuery("")}
+              showFolderBadge={activeFolder === "All Notes"}
             />
           )}
         </div>
@@ -564,8 +449,8 @@ function App() {
 
       <AnimatePresence>
         {isEditorOpen && (
-          <ErrorBoundary>
-            <Suspense fallback={<div className="fixed inset-0 z-50 flex items-center justify-center bg-white/50 backdrop-blur-sm">Loading Editor...</div>}>
+          <ErrorBoundary onReset={() => setIsEditorOpen(false)}>
+            <Suspense fallback={<div className="fixed inset-0 z-50 flex items-center justify-center bg-paper/70 backdrop-blur-sm" role="status">Opening editor…</div>}>
               <Editor
                 isOpen={isEditorOpen}
                 note={editingNote}
@@ -574,11 +459,15 @@ function App() {
                 onDelete={handleDeleteNote}
                 folders={folders}
                 activeFolder={activeFolder}
+                notify={notify}
               />
             </Suspense>
           </ErrorBoundary>
         )}
       </AnimatePresence>
+
+      <ConfirmDialog request={confirmRequest} onClose={() => setConfirmRequest(null)} />
+      <ToastViewport toasts={toasts} onDismiss={dismiss} />
     </div>
   );
 }

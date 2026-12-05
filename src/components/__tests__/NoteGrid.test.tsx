@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { NoteGrid } from '../NoteGrid';
 
 const mockNotes = [
@@ -24,60 +24,82 @@ const mockNotes = [
 describe('NoteGrid', () => {
   it('renders without crashing', () => {
     expect(() => render(
-      <NoteGrid 
-        notes={mockNotes} 
-        onNoteClick={() => {}} 
-        onNewNote={() => {}} 
+      <NoteGrid
+        notes={mockNotes}
+        onNoteClick={() => {}}
+        onNewNote={() => {}}
       />
     )).not.toThrow();
   });
 
-  it('renders virtuoso container', () => {
+  it('renders the grid container and all note cards', () => {
     render(
-      <NoteGrid 
-        notes={mockNotes} 
-        onNoteClick={() => {}} 
-        onNewNote={() => {}} 
+      <NoteGrid
+        notes={mockNotes}
+        onNoteClick={() => {}}
+        onNewNote={() => {}}
       />
     );
-    
-    // VirtuosoGrid creates a data-virtuoso-scroller element
-    expect(screen.getByTestId('virtuoso-item-list')).toBeInTheDocument();
+
+    expect(screen.getByTestId('note-grid')).toBeInTheDocument();
+    expect(screen.getByText('First Note')).toBeInTheDocument();
+    expect(screen.getByText('Second Note')).toBeInTheDocument();
   });
 
-  it('accepts onNoteClick handler', () => {
+  it('calls onNoteClick with the clicked note', () => {
     const handleNoteClick = vi.fn();
     render(
-      <NoteGrid 
-        notes={mockNotes} 
-        onNoteClick={handleNoteClick} 
-        onNewNote={() => {}} 
+      <NoteGrid
+        notes={mockNotes}
+        onNoteClick={handleNoteClick}
+        onNewNote={() => {}}
       />
     );
-    // Component renders without error - virtual items only render in viewport
-    expect(handleNoteClick).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByText('Second Note'));
+    expect(handleNoteClick).toHaveBeenCalledWith(mockNotes[1]);
   });
 
-  it('accepts onNewNote handler', () => {
+  it('calls onNewNote when clicking New entry', () => {
     const handleNewNote = vi.fn();
     render(
-      <NoteGrid 
-        notes={mockNotes} 
-        onNoteClick={() => {}} 
-        onNewNote={handleNewNote} 
+      <NoteGrid
+        notes={mockNotes}
+        onNoteClick={() => {}}
+        onNewNote={handleNewNote}
       />
     );
-    // Component renders without error
-    expect(handleNewNote).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByText('New entry'));
+    expect(handleNewNote).toHaveBeenCalledTimes(1);
   });
 
-  it('renders with empty notes array', () => {
-    expect(() => render(
-      <NoteGrid 
-        notes={[]} 
-        onNoteClick={() => {}} 
-        onNewNote={() => {}} 
+  it('renders empty state when notes array is empty', () => {
+    render(
+      <NoteGrid
+        notes={[]}
+        onNoteClick={() => {}}
+        onNewNote={() => {}}
       />
-    )).not.toThrow();
+    );
+
+    expect(screen.getByText(/Nothing here yet/i)).toBeInTheDocument();
+  });
+
+  it('renders search empty state and triggers onClearSearch', () => {
+    const onClearSearch = vi.fn();
+    render(
+      <NoteGrid
+        notes={[]}
+        onNoteClick={() => {}}
+        onNewNote={() => {}}
+        searchQuery="missing-term"
+        onClearSearch={onClearSearch}
+      />
+    );
+
+    expect(screen.getByText(/No entries match/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Clear search'));
+    expect(onClearSearch).toHaveBeenCalledTimes(1);
   });
 });

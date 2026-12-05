@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
+import type { User } from '@supabase/supabase-js';
 import { Sidebar } from '../Sidebar';
 
 const mockFolders = [
@@ -19,7 +20,7 @@ const defaultProps = {
   folders: mockFolders,
   onCreateFolder: vi.fn(),
   onDeleteFolder: vi.fn(),
-  user: mockUser as any,
+  user: mockUser as unknown as User,
   onLogout: vi.fn(),
   onLogin: vi.fn()
 };

@@ -1,88 +1,101 @@
 @import "tailwindcss";
-@import url("https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:ital,wght@0,200..800;1,200..800&family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&display=swap");
 @plugin "@tailwindcss/typography";
 
 @variant dark (&:where(.dark, .dark *));
 
-@theme {
-  --color-gray-50: #f9fafb;
-  --color-gray-100: #f3f4f6;
-  --color-gray-200: #e5e7eb;
-  --color-gray-300: #d1d5db;
-  --color-gray-400: #9ca3af;
-  --color-gray-500: #6b7280;
-  --color-gray-600: #4b5563;
-  --color-gray-700: #374151;
-  --color-gray-800: #1f2937;
-  --color-gray-900: #111827;
-  --color-gray-950: #030712;
+@theme inline {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-serif: "Newsreader", Georgia, "Times New Roman", serif;
 
-  --font-sans: "Inter", sans-serif;
-  --font-heading: "Plus Jakarta Sans", sans-serif;
-  --font-serif: "Playfair Display", serif; /* Keeping as fallback or secondary if needed, but user asked for PJS heading */
+  --color-paper: var(--paper);
+  --color-sidebar: var(--sidebar);
+  --color-card: var(--card);
+  --color-ink: var(--ink);
+  --color-ink-soft: var(--ink-soft);
+  --color-line: var(--line);
+  --color-accent: var(--accent);
 }
 
 @layer base {
   :root {
-    --background: 0 0% 100%; /* White */
-    --foreground: 0 0% 3.9%; /* #0a0a0a */
-    --card: 0 0% 100%;
-    --card-foreground: 0 0% 3.9%;
-    --popover: 0 0% 100%;
-    --popover-foreground: 0 0% 3.9%;
-    --primary: 0 0% 9%; /* #171717 */
-    --primary-foreground: 0 0% 98%;
-    --secondary: 0 0% 96.1%;
-    --secondary-foreground: 0 0% 9%;
-    --muted: 0 0% 96.1%;
-    --muted-foreground: 0 0% 45.1%;
-    --accent: 0 0% 96.1%;
-    --accent-foreground: 0 0% 9%;
-    --destructive: 0 84.2% 60.2%;
-    --destructive-foreground: 0 0% 98%;
-    --border: 0 0% 89.8%;
-    --input: 0 0% 89.8%;
-    --ring: 0 0% 3.9%;
-    --radius: 0.5rem;
+    --paper: #f7f4ef;
+    --sidebar: #efebe3;
+    --card: #fffefb;
+    --ink: #1a1917;
+    --ink-soft: #6b665d;
+    --line: #e2ddd2;
+    --accent: #1f5f5b;
+    --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  .dark {
+    --paper: #141413;
+    --sidebar: #191816;
+    --card: #1f1e1b;
+    --ink: #f3efe8;
+    --ink-soft: #a29c90;
+    --line: #34322d;
+    --accent: #5fb3a8;
+  }
+
+  html {
+    background: var(--paper);
   }
 
   body {
-    @apply bg-white dark:bg-gray-950 text-gray-900 dark:text-gray-100 font-sans antialiased;
-    min-h-screen: 100vh;
+    @apply bg-paper text-ink font-sans antialiased;
+    min-height: 100vh;
+  }
+
+  button,
+  [role="button"] {
+    cursor: pointer;
   }
 }
 
 @layer components {
-  .minimal-card {
-    @apply bg-white border border-gray-200 shadow-sm hover:shadow-md transition-shadow duration-200;
+  /* Long-form journal text: serif, generous leading, comfortable measure. */
+  .journal-prose {
+    font-family: var(--font-serif);
+    line-height: 1.72;
   }
 
-  .minimal-input {
-    @apply bg-transparent border-none focus:ring-0 p-0;
+  .journal-prose h1,
+  .journal-prose h2,
+  .journal-prose h3 {
+    font-family: var(--font-serif);
+    font-weight: 500;
+    letter-spacing: -0.01em;
+  }
+
+  .journal-prose img {
+    margin-inline: auto;
+  }
+
+  .journal-prose p.is-editor-empty:first-child::before {
+    content: attr(data-placeholder);
+    float: left;
+    height: 0;
+    pointer-events: none;
+    color: var(--ink-soft);
+    opacity: 0.6;
   }
 }
 
-@layer utilities {
-  /* Lenis smooth scroll - deprecated */
-  html.lenis,
-  html.lenis body {
-    height: auto;
-  }
+/* Press feedback for anything pressable. */
+button:not(:disabled):active {
+  transform: scale(0.97);
+  transition: transform 160ms var(--ease-out);
+}
 
-  .lenis.lenis-smooth {
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
-  }
-
-  .lenis.lenis-smooth [data-lenis-prevent] {
-    overscroll-behavior: contain;
-  }
-
-  .lenis.lenis-stopped {
-    overflow: hidden;
-  }
-
-  .lenis.lenis-scrolling iframe {
-    pointer-events: none;
   }
 
   /* Mobile safe areas for notched devices */

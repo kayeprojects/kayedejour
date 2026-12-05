@@ -2,73 +2,52 @@ import { Component, type ErrorInfo, type ReactNode } from 'react'
 
 interface Props {
   children: ReactNode
-  fallback?: ReactNode
+  /** Called when the user dismisses the error screen (e.g. close the editor). */
+  onReset?: () => void
 }
 
 interface State {
-  hasError: boolean
   error: Error | null
-  errorInfo: ErrorInfo | null
 }
 
-/**
- * Error boundary component to catch React errors and display a fallback UI
- * instead of crashing the entire app with a black screen
- */
+/** Shows a readable error instead of a blank screen when a child throws while rendering. */
 export class ErrorBoundary extends Component<Props, State> {
-  public state: State = {
-    hasError: false,
-    error: null,
-    errorInfo: null
-  }
+  public state: State = { error: null }
 
   public static getDerivedStateFromError(error: Error): State {
-    return { hasError: true, error, errorInfo: null }
+    return { error }
   }
 
-  public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
-    console.error('ErrorBoundary caught an error:', error, errorInfo)
-    this.setState({ errorInfo })
+  public componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('ErrorBoundary caught:', error, info.componentStack)
   }
 
-  private handleReset = () => {
-    this.setState({ hasError: false, error: null, errorInfo: null })
+  private reset = () => {
+    this.setState({ error: null })
+    this.props.onReset?.()
   }
 
   public render() {
-    if (this.state.hasError) {
-      if (this.props.fallback) {
-        return this.props.fallback
-      }
+    const { error } = this.state
+    if (!error) return this.props.children
 
-      return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-white dark:bg-gray-900 p-4">
-          <div className="max-w-md w-full bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-6 text-center">
-            <h2 className="text-lg font-semibold text-red-800 dark:text-red-200 mb-2">
-              Something went wrong
-            </h2>
-            <p className="text-sm text-red-600 dark:text-red-300 mb-4">
-              {this.state.error?.message || 'An unexpected error occurred'}
-            </p>
-            <details className="text-left text-xs text-red-500 dark:text-red-400 mb-4 max-h-32 overflow-auto">
-              <summary className="cursor-pointer">Technical details</summary>
-              <pre className="mt-2 whitespace-pre-wrap">
-                {this.state.error?.stack}
-              </pre>
-            </details>
-            <button
-              onClick={this.handleReset}
-              className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-md text-sm font-medium transition-colors"
-            >
-              Try Again
-            </button>
-          </div>
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-paper p-4" role="alert">
+        <div className="w-full max-w-md rounded-2xl border border-line bg-card p-6 text-center">
+          <h2 className="font-serif text-xl font-medium text-ink">The editor hit a problem</h2>
+          <p className="mt-2 text-sm text-ink-soft">{error.message || 'Something unexpected happened.'}</p>
+          <details className="mt-4 text-left text-xs text-ink-soft">
+            <summary className="cursor-pointer">Technical details</summary>
+            <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap">{error.stack}</pre>
+          </details>
+          <button
+            onClick={this.reset}
+            className="mt-5 rounded-full bg-ink px-5 py-2 text-sm font-medium text-paper active:scale-[0.97]"
+          >
+            Back to journal
+          </button>
         </div>
-      )
-    }
-
-    return this.props.children
+      </div>
+    )
   }
 }
-
-export default ErrorBoundary
