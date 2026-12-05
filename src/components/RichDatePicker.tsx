@@ -15,36 +15,33 @@ export default function RichDatePicker({ value, onChange, onClose, enableTime = 
   const inputRef = useRef<HTMLInputElement>(null);
   const fpRef = useRef<Instance | null>(null);
 
+  // Latest callbacks/value without re-creating the picker (it opens once on mount).
+  const latest = useRef({ value, onChange, onClose });
+  useEffect(() => {
+    latest.current = { value, onChange, onClose };
+  });
+
   useEffect(() => {
     if (!inputRef.current) return;
 
-    // Initialize flatpickr
-    fpRef.current = flatpickr(inputRef.current, {
-      defaultDate: value,
-      enableTime: enableTime,
+    const fp = flatpickr(inputRef.current, {
+      defaultDate: latest.current.value,
+      enableTime,
       dateFormat: enableTime ? "Y-m-d H:i" : "Y-m-d",
       appendTo: document.body,
-      animate: false, // Disable animation for performance
-      onChange: (_, dateStr) => {
-        onChange(dateStr);
-      },
-      onClose: () => {
-        if (onClose) onClose();
-      },
+      animate: false,
+      onChange: (_, dateStr) => latest.current.onChange(dateStr),
+      onClose: () => latest.current.onClose?.(),
     });
-
-    // Open immediately on mount since this component is lazy loaded when needed
-    fpRef.current.open();
+    fpRef.current = fp;
+    fp.open();
 
     return () => {
-      if (fpRef.current) {
-        fpRef.current.destroy();
-        fpRef.current = null;
-      }
+      fp.destroy();
+      fpRef.current = null;
     };
-  }, []); // Run once on mount
+  }, [enableTime]);
 
-  // Update value if prop changes
   useEffect(() => {
     if (fpRef.current && value) {
       fpRef.current.setDate(value, false);

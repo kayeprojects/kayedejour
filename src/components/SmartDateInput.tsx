@@ -1,6 +1,7 @@
 import { useState, Suspense, lazy, useEffect, useRef } from 'react';
 import { Calendar } from 'lucide-react';
 import { cn } from '../lib/utils';
+import { formatJournalDate } from '../lib/date';
 
 // Lazy load the heavy picker
 const RichDatePicker = lazy(() => import('./RichDatePicker'));
@@ -25,21 +26,12 @@ export default function SmartDateInput({
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    // Simple mobile detection
+    // Phones get the native picker
     setIsMobile(/Mobi|Android/i.test(navigator.userAgent));
   }, []);
 
   const preloadPicker = () => {
-    // Preload the chunk
     import('./RichDatePicker');
-  };
-
-  const handleDateChange = (date: string) => {
-    onChange(date);
-    // Don't close immediately if enableTime is true, let user pick time? 
-    // Flatpickr usually handles this. But RichDatePicker calls onChange on every selection.
-    // If we want to close on selection (for date only), we can do it here.
-    // But RichDatePicker handles onClose from flatpickr.
   };
 
   if (isMobile) {
@@ -49,14 +41,15 @@ export default function SmartDateInput({
           type={enableTime ? "datetime-local" : "date"}
           value={value}
           onChange={(e) => onChange(e.target.value)}
-          className="w-full bg-transparent border border-gray-200 dark:border-gray-800 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-gray-900 dark:focus:ring-gray-100"
+          aria-label="Entry date"
+          className="w-full bg-transparent border border-line rounded-lg px-3 py-2 text-sm text-ink focus:outline-none focus:border-accent"
         />
       </div>
     );
   }
 
   return (
-    <div 
+    <div
       ref={containerRef}
       className={cn("relative inline-block", className)}
       onMouseEnter={preloadPicker}
@@ -65,17 +58,12 @@ export default function SmartDateInput({
       <button
         type="button"
         onClick={() => setShowPicker(true)}
-        className="flex items-center gap-2 w-full bg-transparent border border-gray-200 dark:border-gray-800 rounded-lg px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-900 transition-colors text-left"
+        aria-label="Choose entry date"
+        className="flex items-center gap-2 w-full bg-transparent border border-line rounded-lg px-3 py-2 text-sm text-ink hover:bg-line/50 transition-colors text-left tabular-nums"
       >
-        <Calendar className="w-4 h-4 text-gray-500" />
-        <span className={cn("flex-1 truncate", !value && "text-gray-400")}>
-          {value ? new Date(value).toLocaleDateString("en-US", {
-            year: 'numeric',
-            month: 'short',
-            day: 'numeric',
-            hour: enableTime ? '2-digit' : undefined,
-            minute: enableTime ? '2-digit' : undefined
-          }) : placeholder}
+        <Calendar className="w-4 h-4 text-ink-soft" aria-hidden="true" />
+        <span className={cn("flex-1 truncate", !value && "text-ink-soft")}>
+          {value ? formatJournalDate(value, enableTime) : placeholder}
         </span>
       </button>
 
@@ -83,7 +71,7 @@ export default function SmartDateInput({
         <Suspense fallback={null}>
           <RichDatePicker
             value={value}
-            onChange={handleDateChange}
+            onChange={onChange}
             onClose={() => setShowPicker(false)}
             enableTime={enableTime}
           />

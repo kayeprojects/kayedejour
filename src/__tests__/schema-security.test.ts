@@ -5,13 +5,16 @@ import path from 'node:path';
 const ROOT = process.cwd();
 
 function readSqlFiles(): { file: string; content: string }[] {
-  return fs
-    .readdirSync(ROOT)
-    .filter((f) => f.endsWith('.sql'))
-    .map((file) => ({
-      file,
-      content: fs.readFileSync(path.join(ROOT, file), 'utf8'),
-    }));
+  const dirs = [ROOT, path.join(ROOT, 'supabase', 'migrations')].filter((d) => fs.existsSync(d));
+  return dirs.flatMap((dir) =>
+    fs
+      .readdirSync(dir)
+      .filter((f) => f.endsWith('.sql'))
+      .map((file) => ({
+        file,
+        content: fs.readFileSync(path.join(dir, file), 'utf8'),
+      })),
+  );
 }
 
 describe('Supabase SQL schema security invariants', () => {

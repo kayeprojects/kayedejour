@@ -130,6 +130,32 @@ async function deleteStaleLocalRecords<T extends SyncRecord>(
   }
 }
 
+/**
+ * On sign-in: notes/folders written as a guest become the user's (and get pushed on
+ * the next sync), and rows owned by any other account are dropped from this device.
+ */
+export async function adoptGuestDataForUser(userId: string): Promise<void> {
+  const validUserId = userId?.trim();
+  if (!validUserId) return;
+
+  await db.transaction('rw', [db.notes, db.folders], async () => {
+    for (const table of [db.notes, db.folders] as unknown as SyncTable<SyncRecord>[]) {
+      const guestRows = await table.where('user_id').equals('guest').toArray();
+      if (guestRows.length > 0) {
+        await table.bulkPut(guestRows.map((row) => ({ ...row, user_id: validUserId, is_dirty: 1 })));
+      }
+    }
+
+    for (const table of [db.notes, db.folders] as unknown as (SyncTable<SyncRecord> & {
+      toArray(): Promise<SyncRecord[]>;
+    })[]) {
+      const all = await table.toArray();
+      const foreignIds = all.filter((r) => r.user_id !== validUserId).map((r) => r.id);
+      if (foreignIds.length > 0) await table.bulkDelete(foreignIds);
+    }
+  });
+}
+
 export async function syncNotes(userId: string) {
   const validUserId = userId?.trim();
   if (!validUserId) return;

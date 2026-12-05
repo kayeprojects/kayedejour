@@ -1,68 +1,70 @@
-import { Plus } from 'lucide-react'
+import { Plus, SearchX } from 'lucide-react'
 import { NoteCard } from './NoteCard'
-import { motion } from 'framer-motion'
-import { VirtuosoGrid } from 'react-virtuoso'
-import { forwardRef } from 'react'
-
-interface Note {
-  id: string
-  title: string
-  content: string
-  date: string
-  images?: { thumb: string; medium: string; large: string }[]
-}
+import type { Note } from '../lib/types'
 
 interface NoteGridProps {
   notes: Note[]
   onNoteClick: (note: Note) => void
   onNewNote: () => void
+  searchQuery?: string
+  onClearSearch?: () => void
+  showFolderBadge?: boolean
 }
 
-const GridContainer = forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>((props, ref) => (
-  <div {...props} ref={ref} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4 lg:gap-6 pb-20" />
-))
+export function NoteGrid({ notes, onNoteClick, onNewNote, searchQuery = '', onClearSearch, showFolderBadge = false }: NoteGridProps) {
+  const isSearching = searchQuery.trim() !== ''
 
-const GridItem = forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>((props, ref) => (
-  <div {...props} ref={ref} className="h-full" />
-))
-
-export function NoteGrid({ notes, onNoteClick, onNewNote }: NoteGridProps) {
-  // Prepend a placeholder for the "New Entry" card
-  const allItems = ['new-entry', ...notes]
+  if (notes.length === 0 && isSearching) {
+    return (
+      <div className="flex flex-col items-center justify-center gap-3 py-24 text-center" role="status">
+        <SearchX className="w-8 h-8 text-ink-soft" aria-hidden="true" />
+        <p className="font-serif text-xl text-ink">No entries match “{searchQuery.trim()}”</p>
+        {onClearSearch && (
+          <button onClick={onClearSearch} className="text-sm text-accent underline underline-offset-4">
+            Clear search
+          </button>
+        )}
+      </div>
+    )
+  }
 
   return (
-    <VirtuosoGrid
-      useWindowScroll
-      totalCount={allItems.length}
-      components={{
-        List: GridContainer,
-        Item: GridItem
-      }}
-      itemContent={(index) => {
-        const item = allItems[index]
+    <>
+      <div
+        data-testid="note-grid"
+        className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4 lg:gap-6 pb-20"
+      >
+        <div className="h-[272px]">
+          <button
+            onClick={onNewNote}
+            className="w-full h-full rounded-xl border-2 border-dashed border-line [@media(hover:hover)]:hover:border-accent [@media(hover:hover)]:hover:bg-card flex flex-col items-center justify-center gap-2.5 px-4 text-center transition-colors duration-200 text-ink-soft [@media(hover:hover)]:hover:text-accent focus-visible:outline-2 focus-visible:outline-accent"
+          >
+            <span className="w-10 h-10 rounded-full bg-sidebar flex items-center justify-center">
+              <Plus className="w-5 h-5" aria-hidden="true" />
+            </span>
+            <span className="text-sm font-medium text-ink">New entry</span>
+            <span className="text-xs text-ink-soft">Write today's page</span>
+          </button>
+        </div>
 
-        if (item === 'new-entry') {
-          return (
-            <motion.button 
-              whileHover={{ scale: 1.02 }}
-              whileTap={{ scale: 0.98 }}
-              onClick={onNewNote}
-              className="w-full h-48 sm:h-56 lg:h-64 rounded-xl sm:rounded-lg border-2 border-dashed border-gray-300 dark:border-gray-700 hover:border-gray-400 dark:hover:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-800/50 flex flex-col items-center justify-center gap-3 transition-all duration-200 group active:scale-[0.98]"
-            >
-              <div className="w-12 h-12 sm:w-10 sm:h-10 rounded-full bg-gray-100 dark:bg-gray-800 flex items-center justify-center group-hover:bg-gray-200 dark:group-hover:bg-gray-700 transition-colors">
-                <Plus className="w-6 h-6 sm:w-5 sm:h-5 text-gray-500 dark:text-gray-400 group-hover:text-gray-700 dark:group-hover:text-gray-200" />
-              </div>
-              <span className="text-sm sm:text-sm text-gray-500 dark:text-gray-400 font-medium">New Entry</span>
-            </motion.button>
-          )
-        }
-
-        return (
-          <motion.div whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }}>
-            <NoteCard note={item as Note} onClick={() => onNoteClick(item as Note)} />
-          </motion.div>
-        )
-      }}
-    />
+        {notes.map((note) => (
+          <div
+            key={note.id}
+            className="h-[272px] [content-visibility:auto] [contain-intrinsic-size:auto_272px]"
+          >
+            <NoteCard
+              note={note}
+              onClick={() => onNoteClick(note)}
+              showFolderBadge={showFolderBadge}
+            />
+          </div>
+        ))}
+      </div>
+      {notes.length === 0 && (
+        <p className="mt-4 text-center font-serif text-ink-soft">
+          Nothing here yet. Start with today.
+        </p>
+      )}
+    </>
   )
 }

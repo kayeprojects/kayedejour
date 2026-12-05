@@ -25,6 +25,7 @@ function createTableMock<T extends { id: string }>(initial: T[] = []) {
     bulkDelete: vi.fn(async (ids: string[]) => {
       for (const id of ids) store.delete(id);
     }),
+    toArray: vi.fn(async () => Array.from(store.values()).map((r) => structuredClone(r))),
     where: vi.fn((field: string) => ({
       equals: vi.fn((val: unknown) => ({
         toArray: vi.fn(async () =>
@@ -119,7 +120,7 @@ vi.mock('../supabase', () => ({
   },
 }));
 
-import { syncNotes, syncFolders } from '../sync';
+import { syncNotes, syncFolders, adoptGuestDataForUser } from '../sync';
 
 function makeNote(overrides: Partial<Note> & { id: string; user_id: string }): Note {
   return {
@@ -252,6 +253,26 @@ describe('syncNotes & syncFolders regression suite', () => {
     expect(foldersTable._store.has('null')).toBe(false);
     expect(foldersTable._store.has('undefined')).toBe(false);
     expect(foldersTable._store.size).toBe(1);
+  });
+
+  it('adopts guest rows for the signed-in user and drops other accounts rows', async () => {
+    notesTable = createTableMock<Note>([
+      makeNote({ id: 'g1', user_id: 'guest', is_dirty: 0 }),
+      makeNote({ id: 'mine', user_id: 'u1', is_dirty: 0 }),
+      makeNote({ id: 'other', user_id: 'u2', is_dirty: 0 }),
+    ]);
+    foldersTable = createTableMock<Folder>([
+      makeFolder({ id: 'f-guest', user_id: 'guest', is_dirty: 0 }),
+      makeFolder({ id: 'f-other', user_id: 'u2', is_dirty: 0 }),
+    ]);
+
+    await adoptGuestDataForUser('u1');
+
+    expect(notesTable._store.get('g1')).toMatchObject({ user_id: 'u1', is_dirty: 1 });
+    expect(notesTable._store.get('mine')?.is_dirty).toBe(0);
+    expect(notesTable._store.has('other')).toBe(false);
+    expect(foldersTable._store.get('f-guest')).toMatchObject({ user_id: 'u1', is_dirty: 1 });
+    expect(foldersTable._store.has('f-other')).toBe(false);
   });
 
   it('does not wipe local records when server returns null data', async () => {
